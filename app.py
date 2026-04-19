@@ -298,6 +298,38 @@ def create_app():
         csrf.exempt(app.view_functions["health_bp.simple_health"])
         csrf.exempt(app.view_functions["health_bp.detailed_health_check"])
 
+        # Exempt API-key-authenticated JSON endpoints on flow/python/strategy/chartink
+        # (these endpoints accept EITHER session OR X-API-KEY via @check_session_or_apikey;
+        # API-key callers have no CSRF token and shouldn't need one).
+        for view_name in [
+            # flow_bp (Blueprint name "flow")
+            "flow.list_workflows",
+            "flow.create_workflow",
+            "flow.get_workflow",
+            "flow.update_workflow",
+            "flow.delete_workflow",
+            "flow.execute_workflow_now",
+            "flow.get_workflow_executions",
+            # python_strategy_bp
+            "python_strategy_bp.new_strategy",
+            "python_strategy_bp.start_strategy",
+            "python_strategy_bp.stop_strategy",
+            "python_strategy_bp.status",
+            "python_strategy_bp.api_get_strategies",
+            # strategy_bp
+            "strategy_bp.api_get_strategies",
+            "strategy_bp.api_get_strategy",
+            "strategy_bp.api_create_strategy",
+            "strategy_bp.api_toggle_strategy",
+            # chartink_bp
+            "chartink_bp.api_get_strategies",
+            "chartink_bp.api_get_strategy",
+            "chartink_bp.api_create_strategy",
+            "chartink_bp.api_toggle_strategy",
+        ]:
+            if view_name in app.view_functions:
+                csrf.exempt(app.view_functions[view_name])
+
         # Initialize latency monitoring (after registering API blueprint)
         init_latency_monitoring(app)
 
