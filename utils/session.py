@@ -10,6 +10,22 @@ from utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def current_user_id():
+    """Return the authenticated user id from either session or API-key path.
+
+    Handlers protected by ``check_session_or_apikey`` may have been reached via
+    an X-API-KEY instead of a Flask session. In that case the decorator stashes
+    the resolved user on ``flask.g.api_user_id`` — prefer it when set so
+    handlers do not falsely reject API-key callers with "Session expired".
+    """
+    from flask import g
+
+    api_user = getattr(g, "api_user_id", None)
+    if api_user:
+        return api_user
+    return session.get("user")
+
+
 def is_session_expiry_disabled():
     """Check if session expiry is disabled (e.g., for crypto brokers with 24/7 markets).
 

@@ -45,7 +45,12 @@ from database.strategy_db import (
 from database.symbol import enhanced_search_symbols
 from limiter import limiter
 from utils.logging import get_logger
-from utils.session import check_session_or_apikey, check_session_validity, is_session_valid
+from utils.session import (
+    check_session_or_apikey,
+    check_session_validity,
+    current_user_id,
+    is_session_valid,
+)
 
 logger = get_logger(__name__)
 
@@ -696,7 +701,7 @@ def search_symbols():
 @check_session_or_apikey
 def api_get_strategies():
     """API: Get all strategies for current user as JSON"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     if not user_id:
         return jsonify({"status": "error", "message": "Session expired"}), 401
 
@@ -728,7 +733,7 @@ def api_get_strategies():
 @check_session_or_apikey
 def api_get_strategy(strategy_id):
     """API: Get single strategy with mappings as JSON"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     if not user_id:
         return jsonify({"status": "error", "message": "Session expired"}), 401
 
@@ -777,7 +782,7 @@ def api_get_strategy(strategy_id):
 @limiter.limit(STRATEGY_RATE_LIMIT)
 def api_create_strategy():
     """API: Create new strategy (JSON)"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     if not user_id:
         return jsonify({"status": "error", "message": "Session expired"}), 401
 
@@ -844,7 +849,7 @@ def api_create_strategy():
 @check_session_or_apikey
 def api_toggle_strategy(strategy_id):
     """API: Toggle strategy active status (JSON)"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     if not user_id:
         return jsonify({"status": "error", "message": "Session expired"}), 401
 

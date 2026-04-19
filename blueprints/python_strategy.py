@@ -44,7 +44,7 @@ from database.market_calendar_db import (
     is_market_open,
 )
 from utils.constants import CRYPTO_EXCHANGES
-from utils.session import check_session_or_apikey, check_session_validity
+from utils.session import check_session_or_apikey, check_session_validity, current_user_id
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -1515,7 +1515,7 @@ def index():
 @check_session_or_apikey
 def new_strategy():
     """Upload a new strategy"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     is_ajax = request.headers.get(
         "X-Requested-With"
     ) == "XMLHttpRequest" or request.content_type.startswith("multipart/form-data")
@@ -1666,7 +1666,7 @@ def new_strategy():
 @check_session_or_apikey
 def start_strategy(strategy_id):
     """Start a strategy - requires scheduler to be enabled to prevent API abuse"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     if not user_id:
         return jsonify({"status": "error", "message": "Session expired"}), 401
 
@@ -1773,7 +1773,7 @@ def start_strategy(strategy_id):
 @check_session_or_apikey
 def stop_strategy(strategy_id):
     """Stop a strategy manually or cancel a scheduled auto-start"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     if not user_id:
         return jsonify({"status": "error", "message": "Session expired"}), 401
 

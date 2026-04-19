@@ -10,7 +10,11 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
-from utils.session import check_session_or_apikey, check_session_validity
+from utils.session import (
+    check_session_or_apikey,
+    check_session_validity,
+    current_user_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +22,12 @@ flow_bp = Blueprint("flow", __name__, url_prefix="/flow")
 
 
 def get_current_api_key():
-    """Get API key for the current user from session"""
-    username = session.get("user")
+    """Get API key for the current user (session or API-key authenticated).
+
+    Falls back to flask.g.api_user_id when the request was authenticated via
+    X-API-KEY rather than a Flask session — see ``current_user_id`` for details.
+    """
+    username = current_user_id()
     if not username:
         return None
     return get_api_key_for_tradingview(username)
