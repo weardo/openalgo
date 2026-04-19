@@ -326,6 +326,28 @@ def create_app():
             "chartink_bp.api_get_strategy",
             "chartink_bp.api_create_strategy",
             "chartink_bp.api_toggle_strategy",
+            # historify_bp — JSON endpoints opened to API-key auth
+            # (watchlist + data ingestion + queries + jobs + F&O helpers)
+            "historify_bp.get_watchlist",
+            "historify_bp.add_watchlist",
+            "historify_bp.remove_watchlist",
+            "historify_bp.bulk_add_watchlist",
+            "historify_bp.bulk_remove_watchlist",
+            "historify_bp.download_data",
+            "historify_bp.download_watchlist",
+            "historify_bp.get_chart_data",
+            "historify_bp.get_catalog",
+            "historify_bp.get_symbol_info",
+            "historify_bp.get_stats",
+            "historify_bp.get_exchanges",
+            "historify_bp.get_intervals",
+            "historify_bp.get_historify_intervals",
+            "historify_bp.get_jobs",
+            "historify_bp.create_job",
+            "historify_bp.get_job_status",
+            "historify_bp.get_fno_underlyings",
+            "historify_bp.get_fno_expiries",
+            "historify_bp.get_fno_chain",
         ]:
             if view_name in app.view_functions:
                 csrf.exempt(app.view_functions[view_name])

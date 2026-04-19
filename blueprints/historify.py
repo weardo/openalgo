@@ -12,7 +12,7 @@ import tempfile
 from flask import Blueprint, Response, jsonify, request, send_file, session
 
 from utils.logging import get_logger
-from utils.session import check_session_validity
+from utils.session import check_session_or_apikey, check_session_validity, current_user_id
 
 logger = get_logger(__name__)
 
@@ -25,7 +25,7 @@ historify_bp = Blueprint("historify_bp", __name__, url_prefix="/historify")
 
 
 @historify_bp.route("/api/watchlist", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_watchlist():
     """Get all symbols in the watchlist."""
     try:
@@ -39,7 +39,7 @@ def get_watchlist():
 
 
 @historify_bp.route("/api/watchlist", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def add_watchlist():
     """Add a symbol to the watchlist."""
     try:
@@ -58,7 +58,7 @@ def add_watchlist():
 
 
 @historify_bp.route("/api/watchlist", methods=["DELETE"])
-@check_session_validity
+@check_session_or_apikey
 def remove_watchlist():
     """Remove a symbol from the watchlist."""
     try:
@@ -76,7 +76,7 @@ def remove_watchlist():
 
 
 @historify_bp.route("/api/watchlist/bulk/delete", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def bulk_remove_watchlist():
     """Remove multiple symbols from the watchlist."""
     try:
@@ -96,7 +96,7 @@ def bulk_remove_watchlist():
 
 
 @historify_bp.route("/api/watchlist/bulk", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def bulk_add_watchlist():
     """Add multiple symbols to the watchlist."""
     try:
@@ -118,7 +118,7 @@ def bulk_add_watchlist():
 
 
 @historify_bp.route("/api/download", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def download_data():
     """Download historical data for a symbol."""
     try:
@@ -132,8 +132,8 @@ def download_data():
         start_date = data.get("start_date")
         end_date = data.get("end_date")
 
-        # Get API key for the logged-in user
-        user = session.get("user")
+        # Get API key for the logged-in user (or API-key caller via g.api_user_id)
+        user = current_user_id()
         api_key = get_api_key_for_tradingview(user)
 
         if not api_key:
@@ -159,7 +159,7 @@ def download_data():
 
 
 @historify_bp.route("/api/download/watchlist", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def download_watchlist():
     """Download data for all symbols in the watchlist."""
     try:
@@ -171,8 +171,8 @@ def download_watchlist():
         start_date = data.get("start_date")
         end_date = data.get("end_date")
 
-        # Get API key for the logged-in user
-        user = session.get("user")
+        # Get API key for the logged-in user (or API-key caller via g.api_user_id)
+        user = current_user_id()
         api_key = get_api_key_for_tradingview(user)
 
         if not api_key:
@@ -198,7 +198,7 @@ def download_watchlist():
 
 
 @historify_bp.route("/api/data", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_chart_data():
     """Get OHLCV data for charting."""
     try:
@@ -224,7 +224,7 @@ def get_chart_data():
 
 
 @historify_bp.route("/api/catalog", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_catalog():
     """Get catalog of all available data."""
     try:
@@ -238,7 +238,7 @@ def get_catalog():
 
 
 @historify_bp.route("/api/symbol-info", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_symbol_info():
     """Get data availability info for a symbol."""
     try:
@@ -606,15 +606,15 @@ def download_bulk_export():
 
 
 @historify_bp.route("/api/intervals", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_intervals():
     """Get supported intervals from the broker."""
     try:
         from database.auth_db import get_api_key_for_tradingview
         from services.historify_service import get_supported_timeframes
 
-        # Get API key for the logged-in user
-        user = session.get("user")
+        # Get API key for the logged-in user (or API-key caller via g.api_user_id)
+        user = current_user_id()
         api_key = get_api_key_for_tradingview(user)
 
         if not api_key:
@@ -633,7 +633,7 @@ def get_intervals():
 
 
 @historify_bp.route("/api/historify-intervals", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_historify_intervals():
     """Get Historify-specific interval configuration (storage vs computed)."""
     try:
@@ -647,7 +647,7 @@ def get_historify_intervals():
 
 
 @historify_bp.route("/api/exchanges", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_exchanges():
     """Get list of supported exchanges."""
     try:
@@ -661,7 +661,7 @@ def get_exchanges():
 
 
 @historify_bp.route("/api/stats", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_stats():
     """Get database statistics."""
     try:
@@ -856,7 +856,7 @@ def download_sample(format_type):
 
 
 @historify_bp.route("/api/fno/underlyings", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_fno_underlyings():
     """Get list of FNO underlyings for an exchange."""
     try:
@@ -872,7 +872,7 @@ def get_fno_underlyings():
 
 
 @historify_bp.route("/api/fno/expiries", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_fno_expiries():
     """Get expiries for an underlying."""
     try:
@@ -895,7 +895,7 @@ def get_fno_expiries():
 
 
 @historify_bp.route("/api/fno/chain", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_fno_chain():
     """Get full option/futures chain for an underlying."""
     try:
@@ -982,7 +982,7 @@ def get_option_chain():
 
 
 @historify_bp.route("/api/jobs", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_jobs():
     """Get list of download jobs."""
     try:
@@ -999,7 +999,7 @@ def get_jobs():
 
 
 @historify_bp.route("/api/jobs", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def create_job():
     """Create and start a new download job."""
     try:
@@ -1018,8 +1018,8 @@ def create_job():
         if not symbols:
             return jsonify({"status": "error", "message": "No symbols provided"}), 400
 
-        # Get API key for the logged-in user
-        user = session.get("user")
+        # Get API key for the logged-in user (or API-key caller via g.api_user_id)
+        user = current_user_id()
         api_key = get_api_key_for_tradingview(user)
 
         if not api_key:
@@ -1047,7 +1047,7 @@ def create_job():
 
 
 @historify_bp.route("/api/jobs/<job_id>", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_job_status(job_id):
     """Get status and progress of a specific job."""
     try:
