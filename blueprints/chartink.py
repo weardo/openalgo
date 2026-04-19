@@ -44,7 +44,7 @@ from database.chartink_db import (
 from database.symbol import enhanced_search_symbols
 from limiter import limiter
 from utils.logging import get_logger
-from utils.session import check_session_validity
+from utils.session import check_session_or_apikey, check_session_validity
 
 logger = get_logger(__name__)
 
@@ -613,7 +613,7 @@ def search_symbols():
 
 
 @chartink_bp.route("/api/strategies")
-@check_session_validity
+@check_session_or_apikey
 def api_get_strategies():
     """API: Get all strategies for current user as JSON"""
     user_id = session.get("user")
@@ -643,7 +643,7 @@ def api_get_strategies():
 
 
 @chartink_bp.route("/api/strategy/<int:strategy_id>")
-@check_session_validity
+@check_session_or_apikey
 def api_get_strategy(strategy_id):
     """API: Get single strategy with mappings as JSON"""
     user_id = session.get("user")
@@ -689,7 +689,7 @@ def api_get_strategy(strategy_id):
 
 
 @chartink_bp.route("/api/strategy", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 @limiter.limit(STRATEGY_RATE_LIMIT)
 def api_create_strategy():
     """API: Create new strategy (JSON)"""
@@ -757,7 +757,7 @@ def api_create_strategy():
 
 
 @chartink_bp.route("/api/strategy/<int:strategy_id>/toggle", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def api_toggle_strategy(strategy_id):
     """API: Toggle strategy active status (JSON)"""
     user_id = session.get("user")

@@ -238,3 +238,75 @@ def invalidate_session_if_invalid(f):
         return f(*args, **kwargs)
 
     return decorated_function
+
+
+def check_session_or_apikey(f):
+    """Decorator: accept EITHER valid Flask session OR valid X-API-KEY / apikey body.
+
+    Preserves existing session-auth path for web UI users.
+    Adds API-key path for programmatic clients (trade-loop, SDK extensions).
+    Checks in order: session (cheap), then API key (Argon2 verify).
+
+    API key lookup order:
+    1. ``X-API-KEY`` HTTP header (preferred)
+    2. ``apikey`` query parameter
+    3. ``apikey`` field in JSON body
+
+    On success via API key, stashes ``user_id`` on ``flask.g.api_user_id`` so
+    handlers can access it (mirrors the /api/v1 pattern).
+
+    On failure: returns 401 JSON for AJAX-ish requests, otherwise falls back
+    to the existing ``check_session_validity`` redirect-to-login behavior.
+    """
+
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        # Fast path: valid session (web UI).
+        if is_session_valid():
+            return f(*args, **kwargs)
+
+        # API-key path: check header first (preferred), then query, then JSON body.
+        from flask import g, jsonify, request
+
+        api_key = request.headers.get("X-API-KEY")
+        if not api_key:
+            api_key = request.args.get("apikey")
+        if not api_key and request.is_json:
+            try:
+                api_key = (request.get_json(silent=True) or {}).get("apikey")
+            except Exception:
+                api_key = None
+
+        if api_key:
+            from database.auth_db import verify_api_key
+
+            user_id = verify_api_key(api_key)
+            if user_id:
+                # Stash user_id on `g` so handlers can access it
+                # (mirrors the /api/v1 pattern).
+                g.api_user_id = user_id
+                logger.debug("Request authenticated via X-API-KEY")
+                return f(*args, **kwargs)
+
+        # Fall through — no valid auth.
+        is_ajax = (
+            request.headers.get("X-Requested-With") == "XMLHttpRequest"
+            or request.headers.get("Accept", "").startswith("application/json")
+            or request.content_type == "application/json"
+            or request.is_json
+        )
+        if is_ajax:
+            logger.info(
+                "Unauthorized request to session-or-apikey endpoint "
+                "(no valid session and no valid API key)"
+            )
+            return jsonify(
+                {
+                    "status": "error",
+                    "message": "unauthorized — need session or valid X-API-KEY",
+                }
+            ), 401
+        # Non-AJAX fallback: preserve current redirect-to-login behavior.
+        return check_session_validity(f)(*args, **kwargs)
+
+    return wrapper

@@ -10,7 +10,7 @@ from datetime import datetime
 from flask import Blueprint, jsonify, request, session
 
 from database.auth_db import get_api_key_for_tradingview
-from utils.session import check_session_validity
+from utils.session import check_session_or_apikey, check_session_validity
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ def get_current_api_key():
 
 
 @flow_bp.route("/api/workflows", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def list_workflows():
     """List all workflows"""
     from database.flow_db import get_all_workflows, get_workflow_executions
@@ -58,7 +58,7 @@ def list_workflows():
 
 
 @flow_bp.route("/api/workflows", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def create_workflow():
     """Create a new workflow"""
     from database.flow_db import create_workflow
@@ -96,7 +96,7 @@ def create_workflow():
 
 
 @flow_bp.route("/api/workflows/<int:workflow_id>", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_workflow(workflow_id):
     """Get a workflow by ID"""
     from database.flow_db import get_workflow
@@ -125,7 +125,7 @@ def get_workflow(workflow_id):
 
 
 @flow_bp.route("/api/workflows/<int:workflow_id>", methods=["PUT"])
-@check_session_validity
+@check_session_or_apikey
 def update_workflow(workflow_id):
     """Update a workflow"""
     from database.flow_db import update_workflow
@@ -157,7 +157,7 @@ def update_workflow(workflow_id):
 
 
 @flow_bp.route("/api/workflows/<int:workflow_id>", methods=["DELETE"])
-@check_session_validity
+@check_session_or_apikey
 def delete_workflow(workflow_id):
     """Delete a workflow"""
     from database.flow_db import delete_workflow, get_workflow
@@ -299,7 +299,7 @@ def deactivate_workflow(workflow_id):
 
 
 @flow_bp.route("/api/workflows/<int:workflow_id>/execute", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def execute_workflow_now(workflow_id):
     """Execute a workflow immediately"""
     from database.flow_db import get_workflow
@@ -322,7 +322,7 @@ def execute_workflow_now(workflow_id):
 
 
 @flow_bp.route("/api/workflows/<int:workflow_id>/executions", methods=["GET"])
-@check_session_validity
+@check_session_or_apikey
 def get_workflow_executions(workflow_id):
     """Get execution history for a workflow"""
     from database.flow_db import get_workflow_executions

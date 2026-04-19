@@ -44,7 +44,7 @@ from database.market_calendar_db import (
     is_market_open,
 )
 from utils.constants import CRYPTO_EXCHANGES
-from utils.session import check_session_validity
+from utils.session import check_session_or_apikey, check_session_validity
 
 # Setup logging
 logging.basicConfig(level=logging.INFO)
@@ -1512,7 +1512,7 @@ def index():
 
 
 @python_strategy_bp.route("/new", methods=["GET", "POST"])
-@check_session_validity
+@check_session_or_apikey
 def new_strategy():
     """Upload a new strategy"""
     user_id = session.get("user")
@@ -1663,7 +1663,7 @@ def new_strategy():
 
 
 @python_strategy_bp.route("/start/<strategy_id>", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def start_strategy(strategy_id):
     """Start a strategy - requires scheduler to be enabled to prevent API abuse"""
     user_id = session.get("user")
@@ -1770,7 +1770,7 @@ def start_strategy(strategy_id):
 
 
 @python_strategy_bp.route("/stop/<strategy_id>", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def stop_strategy(strategy_id):
     """Stop a strategy manually or cancel a scheduled auto-start"""
     user_id = session.get("user")
@@ -2074,7 +2074,7 @@ def clear_error_state(strategy_id):
 
 
 @python_strategy_bp.route("/status")
-@check_session_validity
+@check_session_or_apikey
 def status():
     """Get system status"""
     cleanup_dead_processes()
@@ -2184,7 +2184,7 @@ def get_schedule_status(config):
 
 
 @python_strategy_bp.route("/api/strategies")
-@check_session_validity
+@check_session_or_apikey
 def api_get_strategies():
     """API: Get all strategies as JSON"""
     cleanup_dead_processes()

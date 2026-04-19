@@ -45,7 +45,7 @@ from database.strategy_db import (
 from database.symbol import enhanced_search_symbols
 from limiter import limiter
 from utils.logging import get_logger
-from utils.session import check_session_validity, is_session_valid
+from utils.session import check_session_or_apikey, check_session_validity, is_session_valid
 
 logger = get_logger(__name__)
 
@@ -693,7 +693,7 @@ def search_symbols():
 
 
 @strategy_bp.route("/api/strategies")
-@check_session_validity
+@check_session_or_apikey
 def api_get_strategies():
     """API: Get all strategies for current user as JSON"""
     user_id = session.get("user")
@@ -725,7 +725,7 @@ def api_get_strategies():
 
 
 @strategy_bp.route("/api/strategy/<int:strategy_id>")
-@check_session_validity
+@check_session_or_apikey
 def api_get_strategy(strategy_id):
     """API: Get single strategy with mappings as JSON"""
     user_id = session.get("user")
@@ -773,7 +773,7 @@ def api_get_strategy(strategy_id):
 
 
 @strategy_bp.route("/api/strategy", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 @limiter.limit(STRATEGY_RATE_LIMIT)
 def api_create_strategy():
     """API: Create new strategy (JSON)"""
@@ -841,7 +841,7 @@ def api_create_strategy():
 
 
 @strategy_bp.route("/api/strategy/<int:strategy_id>/toggle", methods=["POST"])
-@check_session_validity
+@check_session_or_apikey
 def api_toggle_strategy(strategy_id):
     """API: Toggle strategy active status (JSON)"""
     user_id = session.get("user")
