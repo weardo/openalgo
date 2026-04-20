@@ -26,6 +26,31 @@ class ZerodhaAPIError(Exception):
     pass
 
 
+# Kite's per-request limits per timeframe (official docs).
+# Using these properly turns a 5-year daily request from 31 chunks into 1.
+TIMEFRAME_MAX_DAYS = {
+    "minute": 60,
+    "3minute": 100,
+    "5minute": 100,
+    "10minute": 100,
+    "15minute": 200,
+    "30minute": 200,
+    "60minute": 400,
+    "day": 2000,
+    "week": 2000,
+}
+
+# Kite's historical endpoint allows 3 req/sec. 0.35s inter-chunk keeps
+# us safely below at 2.85/sec while leaving headroom for other callers.
+KITE_INTER_CHUNK_DELAY_S = 0.35
+
+# On HTTP 429 / "Too many requests", Kite uses a 10-second sliding
+# window: any request during cooldown EXTENDS the window. So the ONLY
+# correct response is to wait at least 10s before retrying once.
+KITE_429_COOLDOWN_S = 10.0
+KITE_429_MAX_RETRIES = 2
+
+
 def get_api_response(endpoint, auth, method="GET", payload=None):
     """
     Make an API request to Zerodha's API using shared httpx client with connection pooling.
@@ -58,62 +83,80 @@ def get_api_response(endpoint, auth, method="GET", payload=None):
     # Keep query params in URL to preserve duplicate keys (e.g., multiple i= for quotes)
     url = f"{base_url}{endpoint}"
 
-    try:
-        # Log the complete request details for debugging
-        # logger.info("=== API Request Details ===")
-        # logger.info(f"URL: {url}")
-        # logger.info(f"Method: {method}")
-        # logger.info(f"Headers: {json.dumps(headers, indent=2)}")
-        if payload:
-            logger.debug(f"Payload: {json.dumps(payload, indent=2)}")
+    # Retry loop for Kite's 429 sliding-window cooldown. First attempt is
+    # immediate; subsequent attempts wait exactly KITE_429_COOLDOWN_S seconds
+    # (Kite forum docs: https://kite.trade/forum/discussion/12937). Requests
+    # DURING the 10s window extend it, so escalating backoffs are WRONG here.
+    last_error: Exception | None = None
+    for attempt in range(KITE_429_MAX_RETRIES + 1):
+        if attempt > 0:
+            logger.warning(
+                f"Kite 429 cooldown attempt {attempt}/{KITE_429_MAX_RETRIES}: "
+                f"sleeping {KITE_429_COOLDOWN_S:.0f}s before retry"
+            )
+            time.sleep(KITE_429_COOLDOWN_S)
+        try:
+            if payload:
+                logger.debug(f"Payload: {json.dumps(payload, indent=2)}")
 
-        # Make the request using the shared client
-        if method.upper() == "GET":
-            response = client.get(url, headers=headers)
-        elif method.upper() == "POST":
-            headers["Content-Type"] = "application/json"
-            response = client.post(url, headers=headers, json=payload)
-        else:
-            raise ZerodhaAPIError(f"Unsupported HTTP method: {method}")
-
-        # Log the complete response
-        # logger.info("=== API Response Details ===")
-        logger.debug(f"Status Code: {response.status_code}")
-        logger.debug(f"Response Headers: {dict(response.headers)}")
-        logger.debug(f"Response Body: {response.text}")
-
-        # Parse JSON response
-        response_data = response.json()
-
-        # Check for permission errors
-        if response_data.get("status") == "error":
-            error_type = response_data.get("error_type")
-            error_message = response_data.get("message", "Unknown error")
-
-            if error_type == "PermissionException" or "permission" in error_message.lower():
-                raise ZerodhaPermissionError(f"API Permission denied: {error_message}.")
+            # Make the request using the shared client
+            if method.upper() == "GET":
+                response = client.get(url, headers=headers)
+            elif method.upper() == "POST":
+                headers["Content-Type"] = "application/json"
+                response = client.post(url, headers=headers, json=payload)
             else:
+                raise ZerodhaAPIError(f"Unsupported HTTP method: {method}")
+
+            logger.debug(f"Status Code: {response.status_code}")
+            logger.debug(f"Response Headers: {dict(response.headers)}")
+            logger.debug(f"Response Body: {response.text}")
+
+            # Detect HTTP-level 429 before JSON parsing (some gateways return non-JSON).
+            if response.status_code == 429:
+                last_error = ZerodhaAPIError("API Error: Too many requests (HTTP 429)")
+                continue  # trigger cooldown on next loop iteration
+
+            response_data = response.json()
+
+            if response_data.get("status") == "error":
+                error_type = response_data.get("error_type")
+                error_message = response_data.get("message", "Unknown error")
+
+                if error_type == "PermissionException" or "permission" in error_message.lower():
+                    raise ZerodhaPermissionError(f"API Permission denied: {error_message}.")
+
+                # "Too many requests" can surface as JSON status=error too.
+                if "too many requests" in error_message.lower() or "rate limit" in error_message.lower():
+                    last_error = ZerodhaAPIError(f"API Error: {error_message}")
+                    continue  # trigger cooldown on next loop iteration
+
                 raise ZerodhaAPIError(f"API Error: {error_message}")
 
-        return response_data
+            return response_data
 
-    except ZerodhaPermissionError:
-        raise
-    except ZerodhaAPIError:
-        raise
-    except Exception as e:
-        error_msg = str(e)
-        logger.exception(f"API request failed: {error_msg}")
+        except ZerodhaPermissionError:
+            raise  # permission errors aren't retryable
+        except ZerodhaAPIError as e:
+            # Explicit API errors (non-429) aren't retryable.
+            if "too many requests" in str(e).lower() or "rate limit" in str(e).lower():
+                last_error = e
+                continue
+            raise
+        except Exception as e:
+            error_msg = str(e)
+            logger.exception(f"API request failed: {error_msg}")
+            try:
+                if hasattr(e, "response") and e.response is not None:
+                    error_detail = e.response.json()
+                    error_msg = error_detail.get("message", error_msg)
+            except Exception:
+                pass
+            # Generic network/parse errors aren't retried as 429 — raise.
+            raise ZerodhaAPIError(f"API request failed: {error_msg}")
 
-        # Try to extract more error details if available
-        try:
-            if hasattr(e, "response") and e.response is not None:
-                error_detail = e.response.json()
-                error_msg = error_detail.get("message", error_msg)
-        except:
-            pass
-
-        raise ZerodhaAPIError(f"API request failed: {error_msg}")
+    # Exhausted retries — raise the last captured error.
+    raise last_error or ZerodhaAPIError("API request failed after 429 retries")
 
 
 class BrokerData:
@@ -441,11 +484,17 @@ class BrokerData:
             # Initialize empty list to store DataFrames
             dfs = []
 
-            # Process data in 60-day chunks
+            # Per-timeframe chunk size matches Kite's actual per-request limits
+            # (see TIMEFRAME_MAX_DAYS at module top). Previously hardcoded to
+            # 59 days for EVERY timeframe, which turned a 5-year daily pull
+            # (Kite allows in 1 request) into 31 separate requests — a
+            # self-inflicted rate-limit catastrophe.
+            chunk_days = TIMEFRAME_MAX_DAYS.get(resolution, 60)
+
             current_start = start_date
             while current_start <= end_date:
-                # Calculate chunk end date (60 days or remaining period)
-                current_end = min(current_start + timedelta(days=59), end_date)
+                # Calculate chunk end date (chunk_days or remaining period)
+                current_end = min(current_start + timedelta(days=chunk_days - 1), end_date)
 
                 # Format dates for API call
                 from_str = current_start.strftime("%Y-%m-%d+00:00:00")
@@ -480,6 +529,12 @@ class BrokerData:
 
                 # Move to next chunk
                 current_start = current_end + timedelta(days=1)
+
+                # Throttle between chunks to stay under Kite's 3 req/sec limit.
+                # Only sleep if another chunk follows; avoids pointless delay
+                # on the very common single-chunk case (e.g., 5y daily).
+                if current_start <= end_date:
+                    time.sleep(KITE_INTER_CHUNK_DELAY_S)
 
             # If no data was found, return empty DataFrame
             if not dfs:
