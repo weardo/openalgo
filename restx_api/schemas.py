@@ -167,6 +167,78 @@ class BasketOrderSchema(Schema):
     )  # List of order details
 
 
+class BracketOrderSchema(Schema):
+    """Bracket order — atomic entry + stop-loss + target with OCO semantics.
+
+    OpenAlgo emulates brackets at the abstraction layer because most
+    Indian brokers (notably Zerodha since 2020) deprecated native BO/CO.
+    The emulator submits the parent (entry) order, waits for fill via
+    the WebSocket order-update stream, then submits child orders sized
+    at fill_price ± points. When either child fills, the other is
+    cancelled automatically (one-cancels-other / OCO).
+
+    SL/TP are expressed as POINTS (price units relative to fill) rather
+    than absolute prices because the entry fill price isn't known at
+    submission time. The emulator computes absolute SL/TP at fill time.
+    """
+
+    apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
+    strategy = fields.Str(required=True)
+    exchange = fields.Str(required=True, validate=validate.OneOf(VALID_EXCHANGES))
+    symbol = fields.Str(required=True)
+    action = fields.Str(required=True, validate=validate.OneOf(["BUY", "SELL", "buy", "sell"]))
+    quantity = fields.Float(
+        required=True,
+        validate=validate.Range(min=0, min_inclusive=False, error="Quantity must be a positive number."),
+    )
+    # Parent (entry) leg fields. Mirrors OrderSchema.
+    pricetype = fields.Str(
+        missing="MARKET", validate=validate.OneOf(["MARKET", "LIMIT"]),
+    )  # SL / SL-M not supported for parent — bracket implies SL is a child
+    product = fields.Str(
+        missing="MIS",
+        validate=validate.OneOf(["MIS", "NRML"]),
+    )  # CNC excluded — brackets are intraday/positional, not delivery
+    price = fields.Float(
+        missing=0.0,
+        validate=validate.Range(min=0, error="Price must be a non-negative number."),
+    )
+    disclosed_quantity = fields.Int(
+        missing=0,
+        validate=validate.Range(min=0, error="Disclosed quantity must be a non-negative integer."),
+    )
+    # Bracket-specific legs (in price points relative to fill).
+    stoploss_points = fields.Float(
+        required=True,
+        validate=validate.Range(
+            min=0,
+            min_inclusive=False,
+            error="stoploss_points must be a positive number (distance below fill for BUY, above for SELL).",
+        ),
+    )
+    target_points = fields.Float(
+        required=True,
+        validate=validate.Range(
+            min=0,
+            min_inclusive=False,
+            error="target_points must be a positive number (distance above fill for BUY, below for SELL).",
+        ),
+    )
+    trailing_stoploss_points = fields.Float(
+        missing=None,
+        allow_none=True,
+        validate=validate.Range(
+            min=0,
+            min_inclusive=False,
+            error="trailing_stoploss_points must be a positive number when set.",
+        ),
+    )
+
+    @post_load
+    def coerce_quantity(self, data, **kwargs):
+        return _coerce_quantity_to_int(data)
+
+
 class SplitOrderSchema(Schema):
     apikey = fields.Str(required=True, validate=validate.Length(min=1, max=256))
     strategy = fields.Str(required=True)
