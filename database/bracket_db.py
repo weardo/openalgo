@@ -226,6 +226,35 @@ def get_active_brackets_for_user(user_id: str) -> "list[BracketOrder]":
     )
 
 
+def list_brackets(
+    *,
+    user_id: str,
+    symbol: str | None = None,
+    strategy: str | None = None,
+    since: datetime | None = None,
+    limit: int = 500,
+) -> "list[BracketOrder]":
+    """Filtered listing — supports the runner's restart-recovery flow.
+
+    Args:
+        user_id: required (always filter to the requesting user).
+        symbol: optional symbol filter.
+        strategy: optional strategy filter (matches the ``strategy`` column).
+        since: optional created_at lower bound (e.g. today's IST midnight
+            for "this session" filtering).
+        limit: hard cap so the endpoint can't be used to dump the
+            full table.
+    """
+    q = BracketOrder.query.filter(BracketOrder.user_id == user_id)
+    if symbol:
+        q = q.filter(BracketOrder.symbol == symbol)
+    if strategy:
+        q = q.filter(BracketOrder.strategy == strategy)
+    if since is not None:
+        q = q.filter(BracketOrder.created_at >= since)
+    return q.order_by(BracketOrder.created_at.desc()).limit(limit).all()
+
+
 def update_bracket(bracket_id: str, **fields) -> "BracketOrder | None":
     """Patch arbitrary fields on a bracket row. Returns updated row or
     None if not found. Common usage:
@@ -269,6 +298,7 @@ __all__ = [
     "get_brackets_by_parent_orderid",
     "get_brackets_by_child_orderid",
     "get_active_brackets_for_user",
+    "list_brackets",
     "update_bracket",
     "mark_failed",
     "mark_cancelled",
