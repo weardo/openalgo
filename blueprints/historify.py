@@ -226,14 +226,67 @@ def get_chart_data():
 @historify_bp.route("/api/catalog", methods=["GET"])
 @check_session_or_apikey
 def get_catalog():
-    """Get catalog of all available data."""
+    """Get a paginated, filtered slice of the catalog.
+
+    Query params (all optional):
+        exchange: e.g. "NSE", "NFO" — exact match
+        interval: e.g. "1m", "D" — exact match
+        search:   prefix on symbol (case-insensitive)
+        limit:    default 500, max 5000, use 0 for "all" (caller accepts huge response)
+        offset:   default 0, for offset pagination
+    """
     try:
         from services.historify_service import get_data_catalog
 
-        success, response, status_code = get_data_catalog()
+        exchange = request.args.get("exchange") or None
+        interval = request.args.get("interval") or None
+        search = request.args.get("search") or None
+
+        raw_limit = request.args.get("limit")
+        if raw_limit is None:
+            limit = 500
+        else:
+            try:
+                limit = int(raw_limit)
+            except ValueError:
+                return jsonify({"status": "error", "message": "invalid limit"}), 400
+            if limit == 0:
+                limit = None  # explicit opt-in to unbounded (exporters)
+            elif limit < 0 or limit > 5000:
+                return jsonify({"status": "error", "message": "limit out of range (0..5000)"}), 400
+
+        try:
+            offset = int(request.args.get("offset", 0))
+        except ValueError:
+            return jsonify({"status": "error", "message": "invalid offset"}), 400
+        if offset < 0:
+            return jsonify({"status": "error", "message": "offset must be >= 0"}), 400
+
+        success, response, status_code = get_data_catalog(
+            exchange=exchange, interval=interval, search=search,
+            limit=limit, offset=offset,
+        )
         return jsonify(response), status_code
     except Exception as e:
         logger.exception(f"Error getting catalog: {e}")
+        return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@historify_bp.route("/api/catalog/exchanges", methods=["GET"])
+@check_session_or_apikey
+def get_catalog_exchanges():
+    """Lightweight per-exchange summary (one row per exchange).
+
+    Used by the UI to build the exchange dropdown with counts before
+    fetching the (potentially 200k+) symbol-level rows on demand.
+    """
+    try:
+        from services.historify_service import get_catalog_exchange_summary_service
+
+        success, response, status_code = get_catalog_exchange_summary_service()
+        return jsonify(response), status_code
+    except Exception as e:
+        logger.exception(f"Error getting exchange summary: {e}")
         return jsonify({"status": "error", "message": str(e)}), 500
 
 

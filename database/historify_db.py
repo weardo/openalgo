@@ -73,6 +73,33 @@ def get_connection(max_retries: int = 3, retry_delay: float = 0.5):
             import duckdb
 
             conn = duckdb.connect(db_path)
+            # Laptop-friendly tuning, calibrated against a 526M+ row
+            # market_data table on a 15 GiB host:
+            #   - memory_limit=12GB. Lower (10GB) caused commit-time OOMs
+            #     in INSERT ON CONFLICT index maintenance — that path is
+            #     non-spillable and scales with index size, not chunk
+            #     size. Higher (14GB) left no OS headroom and the host
+            #     swap-thrashed. 12GB on a 15GB host with 3GB OS+app
+            #     budget is the empirically-tested sweet spot.
+            #   - threads=2 caps hash-partition memory 4-8x vs default.
+            #   - preserve_insertion_order=false lets the executor flush
+            #     partial results mid-query (PKs include timestamp, so
+            #     we don't depend on insertion order anywhere).
+            #   - temp_directory enables disk spill for sorts/joins/aggs.
+            #     Index maintenance still can't spill, so the cap matters.
+            # Combined with the chunked upsert in upsert_market_data()
+            # AND post-upsert CHECKPOINT (which flushes WAL + frees the
+            # in-memory index nodes), this has eliminated the commit-time
+            # OOMs that previously poisoned the connection mid-run.
+            try:
+                os.makedirs("/tmp/duckdb_spill", exist_ok=True)
+                conn.execute("SET memory_limit = '12GB'")
+                conn.execute("SET threads = 2")
+                conn.execute("SET temp_directory = '/tmp/duckdb_spill'")
+                conn.execute("SET max_temp_directory_size = '30GB'")
+                conn.execute("SET preserve_insertion_order = false")
+            except Exception as cfg_err:
+                logger.debug(f"DuckDB tuning failed (using defaults): {cfg_err}")
             break
         except Exception as e:
             last_error = e
@@ -557,21 +584,38 @@ def upsert_market_data(df: pd.DataFrame, symbol: str, exchange: str, interval: s
             ]
         ]
 
-        with get_connection() as conn:
-            # Use INSERT with ON CONFLICT for upsert (DuckDB requires explicit conflict target)
-            conn.execute("""
-                INSERT INTO market_data
-                (symbol, exchange, interval, timestamp, open, high, low, close, volume, oi)
-                SELECT symbol, exchange, interval, timestamp, open, high, low, close, volume, oi
-                FROM df
-                ON CONFLICT (symbol, exchange, interval, timestamp) DO UPDATE SET
-                    open = EXCLUDED.open,
-                    high = EXCLUDED.high,
-                    low = EXCLUDED.low,
-                    close = EXCLUDED.close,
-                    volume = EXCLUDED.volume,
-                    oi = EXCLUDED.oi
-            """)
+        # Patient connect retry: concurrent writers (e.g. external ingesters
+        # writing to the same historify.duckdb) can hold the file lock for
+        # minutes at a time — especially during big chunked Kite pulls. Up
+        # to 20 × 30s = 10 minutes of patience keeps a fully-fetched
+        # DataFrame from being wasted when another writer is mid-chunk.
+        # The `df` variable is preserved across attempts by DuckDB's
+        # register-on-execute semantics (each retry re-evaluates SELECT
+        # FROM df inside the retried execute).
+        # Per-tx row cap. INSERT ON CONFLICT's index-tree maintenance does
+        # not spill to disk — peak memory scales with the size of one
+        # transaction. 50k rows ≈ ~one trading week of 1-minute bars per
+        # symbol, well under any spill ceiling. Re-runs are cheap because
+        # the upstream caller already coverage-checks the date range.
+        UPSERT_CHUNK_ROWS = 50_000
+
+        with get_connection(max_retries=20, retry_delay=30.0) as conn:
+            n = len(df)
+            for start in range(0, n, UPSERT_CHUNK_ROWS):
+                df_chunk = df.iloc[start : start + UPSERT_CHUNK_ROWS]  # noqa: F841 — bound for DuckDB SELECT FROM df_chunk
+                conn.execute("""
+                    INSERT INTO market_data
+                    (symbol, exchange, interval, timestamp, open, high, low, close, volume, oi)
+                    SELECT symbol, exchange, interval, timestamp, open, high, low, close, volume, oi
+                    FROM df_chunk
+                    ON CONFLICT (symbol, exchange, interval, timestamp) DO UPDATE SET
+                        open = EXCLUDED.open,
+                        high = EXCLUDED.high,
+                        low = EXCLUDED.low,
+                        close = EXCLUDED.close,
+                        volume = EXCLUDED.volume,
+                        oi = EXCLUDED.oi
+                """)
 
             # Update catalog - check if exists first due to multiple constraints
             existing = conn.execute(
@@ -640,6 +684,19 @@ def upsert_market_data(df: pd.DataFrame, symbol: str, exchange: str, interval: s
                         interval,
                     ],
                 )
+
+            # Post-upsert CHECKPOINT: forces DuckDB to flush WAL into the
+            # main DB file, free in-memory index pages, and reset the
+            # transaction allocator. Without this, the writer accumulates
+            # allocation pressure across requests until commit-time fails
+            # with "could not allocate block ... GiB used" and poisons the
+            # connection (any subsequent reader sees a lock conflict). In
+            # exchange we pay ~1-2s of fsync per upsert, which is fine
+            # given each upsert is bounded to 50k rows.
+            try:
+                conn.execute("CHECKPOINT")
+            except Exception as cp_err:
+                logger.warning(f"CHECKPOINT failed (non-fatal): {cp_err}")
 
         logger.info(f"Upserted {len(df)} records for {symbol}:{exchange}:{interval}")
         return len(df)
@@ -1140,23 +1197,55 @@ def _get_daily_aggregated_ohlcv(
         return pd.DataFrame()
 
 
-def get_data_catalog() -> list[dict[str, Any]]:
+def get_data_catalog(
+    exchange: str | None = None,
+    interval: str | None = None,
+    search: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
     """
-    Get summary of all available data in the database.
+    Get summary of all available data in the database, with optional filtering
+    and pagination.
+
+    Args:
+        exchange: Filter by exact exchange code (e.g. "NSE", "NFO").
+        interval: Filter by exact interval (e.g. "1m", "D").
+        search: Prefix-match on symbol (case-insensitive). Use for type-ahead.
+        limit: Max rows to return. None = no limit (use with care — NFO has 200k+ entries).
+        offset: Skip first N rows, for offset pagination.
 
     Returns:
-        List of dictionaries with symbol, exchange, interval, and data range info
+        List of dictionaries with symbol, exchange, interval, and data range info.
     """
     try:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if exchange:
+            clauses.append("exchange = ?")
+            params.append(exchange.upper())
+        if interval:
+            clauses.append("interval = ?")
+            params.append(interval)
+        if search:
+            clauses.append("UPPER(symbol) LIKE ?")
+            params.append(search.upper() + "%")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        pagination = ""
+        if limit is not None:
+            pagination = f"LIMIT {int(limit)} OFFSET {int(offset)}"
+        sql = f"""
+            SELECT
+                symbol, exchange, interval,
+                first_timestamp, last_timestamp,
+                record_count, last_download_at
+            FROM data_catalog
+            {where}
+            ORDER BY exchange, symbol, interval
+            {pagination}
+        """
         with get_connection() as conn:
-            result = conn.execute("""
-                SELECT
-                    symbol, exchange, interval,
-                    first_timestamp, last_timestamp,
-                    record_count, last_download_at
-                FROM data_catalog
-                ORDER BY exchange, symbol, interval
-            """).fetchdf()
+            result = conn.execute(sql, params).fetchdf()
 
         if result.empty:
             return []
@@ -1165,6 +1254,62 @@ def get_data_catalog() -> list[dict[str, Any]]:
 
     except Exception as e:
         logger.exception(f"Error fetching data catalog: {e}")
+        return []
+
+
+def count_data_catalog(
+    exchange: str | None = None,
+    interval: str | None = None,
+    search: str | None = None,
+) -> int:
+    """Count catalog rows matching the same filters as get_data_catalog.
+
+    Used to build pagination UI (total count separate from the page).
+    """
+    try:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if exchange:
+            clauses.append("exchange = ?")
+            params.append(exchange.upper())
+        if interval:
+            clauses.append("interval = ?")
+            params.append(interval)
+        if search:
+            clauses.append("UPPER(symbol) LIKE ?")
+            params.append(search.upper() + "%")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT COUNT(*) FROM data_catalog {where}"
+        with get_connection() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return int(row[0]) if row else 0
+    except Exception as e:
+        logger.exception(f"Error counting data catalog: {e}")
+        return 0
+
+
+def get_catalog_exchange_summary() -> list[dict[str, Any]]:
+    """List all distinct exchanges in the catalog with their sizes.
+
+    Used by the UI to render an exchange selector with counts, so the user
+    picks before we load the (potentially huge) per-exchange entries.
+    """
+    try:
+        with get_connection() as conn:
+            result = conn.execute("""
+                SELECT
+                    exchange,
+                    COUNT(*) AS symbol_count,
+                    COALESCE(SUM(record_count), 0) AS total_bars
+                FROM data_catalog
+                GROUP BY exchange
+                ORDER BY exchange
+            """).fetchdf()
+        if result.empty:
+            return []
+        return result.to_dict("records")
+    except Exception as e:
+        logger.exception(f"Error fetching catalog exchange summary: {e}")
         return []
 
 
