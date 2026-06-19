@@ -530,11 +530,11 @@ def delete_strategy_route(strategy_id):
 
 
 @strategy_bp.route("/<int:strategy_id>/configure", methods=["GET", "POST"])
-@check_session_validity
+@check_session_or_apikey
 @limiter.limit(STRATEGY_RATE_LIMIT)
 def configure_symbols(strategy_id):
     """Configure symbols for strategy"""
-    user_id = session.get("user")
+    user_id = current_user_id()
     if not user_id:
         flash("Session expired. Please login again.", "error")
         return redirect(url_for("auth.login"))

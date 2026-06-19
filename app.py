@@ -393,6 +393,8 @@ def create_app():
         # Exempt webhook endpoints from CSRF protection
         csrf.exempt(app.view_functions["chartink_bp.webhook"])
         csrf.exempt(app.view_functions["strategy_bp.webhook"])
+        # Allow API-key callers to configure strategy symbol mappings (JSON).
+        csrf.exempt(app.view_functions["strategy_bp.configure_symbols"])
         csrf.exempt(app.view_functions["flow.trigger_webhook"])
         csrf.exempt(app.view_functions["flow.trigger_webhook_with_symbol"])
 
