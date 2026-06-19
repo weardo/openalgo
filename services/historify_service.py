@@ -512,17 +512,34 @@ def get_chart_data(
         return False, {"status": "error", "message": str(e)}, 500
 
 
-def get_data_catalog() -> tuple[bool, dict[str, Any], int]:
+def get_data_catalog(
+    exchange: str | None = None,
+    interval: str | None = None,
+    search: str | None = None,
+    limit: int | None = 500,
+    offset: int = 0,
+) -> tuple[bool, dict[str, Any], int]:
     """
-    Get catalog of all available data.
+    Get catalog of available data, filtered + paginated.
+
+    Default limit=500 prevents UI death at scale: the full catalog has
+    ~250k entries once F&O is populated, which no browser can render
+    sensibly in one pass. Callers wanting everything can pass limit=None
+    explicitly (exporters, background jobs).
 
     Returns:
-        Tuple of (success, response_data, status_code)
+        Tuple of (success, response_data, status_code) where response_data
+        includes `total` for pagination UI.
     """
     try:
-        catalog = db_get_data_catalog()
+        from database.historify_db import count_data_catalog as db_count_data_catalog
 
-        # Convert timestamps to readable dates
+        catalog = db_get_data_catalog(
+            exchange=exchange, interval=interval, search=search,
+            limit=limit, offset=offset,
+        )
+        total = db_count_data_catalog(exchange=exchange, interval=interval, search=search)
+
         for item in catalog:
             if item.get("first_timestamp"):
                 item["first_date"] = datetime.fromtimestamp(item["first_timestamp"]).strftime(
@@ -533,10 +550,34 @@ def get_data_catalog() -> tuple[bool, dict[str, Any], int]:
                     "%Y-%m-%d"
                 )
 
-        return True, {"status": "success", "data": catalog, "count": len(catalog)}, 200
+        return (
+            True,
+            {
+                "status": "success",
+                "data": catalog,
+                "count": len(catalog),
+                "total": total,
+                "limit": limit,
+                "offset": offset,
+                "has_more": (limit is not None and offset + len(catalog) < total),
+            },
+            200,
+        )
 
     except Exception as e:
         logger.exception(f"Error getting data catalog: {e}")
+        return False, {"status": "error", "message": str(e)}, 500
+
+
+def get_catalog_exchange_summary_service() -> tuple[bool, dict[str, Any], int]:
+    """Return per-exchange row counts — used for the UI exchange selector."""
+    try:
+        from database.historify_db import get_catalog_exchange_summary
+
+        rows = get_catalog_exchange_summary()
+        return True, {"status": "success", "data": rows, "count": len(rows)}, 200
+    except Exception as e:
+        logger.exception(f"Error getting catalog exchange summary: {e}")
         return False, {"status": "error", "message": str(e)}, 500
 
 

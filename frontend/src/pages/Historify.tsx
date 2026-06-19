@@ -351,8 +351,17 @@ export default function Historify() {
   // Watchlist selection state (for downloading specific symbols)
   const [watchlistSelectedSymbols, setWatchlistSelectedSymbols] = useState<Set<string>>(new Set())
 
-  // Catalog filtering
-  const [catalogFilter, setCatalogFilter] = useState({ exchange: '', interval: '', search: '' })
+  // Catalog filtering — applied server-side via /api/catalog query params.
+  // Default exchange chosen so the first paint only fetches ~500 NSE rows,
+  // not the full 250k+ catalog (which includes 200k F&O option contracts).
+  const [catalogFilter, setCatalogFilter] = useState({ exchange: 'NSE', interval: '__all__', search: '' })
+  const [catalogPage, setCatalogPage] = useState(0)
+  const [catalogPageSize] = useState(500)
+  const [catalogTotal, setCatalogTotal] = useState(0)
+  const [catalogLoading, setCatalogLoading] = useState(false)
+  // Reserved for a future exchange selector showing per-exchange counts
+  // — currently unused but the summary endpoint is populated for debugging.
+  const [_catalogExchanges, setCatalogExchanges] = useState<Array<{ exchange: string; symbol_count: number; total_bars: number }>>([])
 
   // Socket.IO for real-time progress
   const { socket } = useSocket()
@@ -436,6 +445,7 @@ export default function Historify() {
   useEffect(() => {
     loadWatchlist()
     loadCatalog()
+    loadCatalogExchanges()
     loadIntervals()
     loadHistorifyIntervals()
     loadStats()
@@ -443,6 +453,23 @@ export default function Historify() {
     loadJobs()
     loadSchedules()
   }, [])
+
+  // Reset to page 0 when a filter changes — staying on page 5 when the
+  // user picks a new exchange likely shows empty results.
+  useEffect(() => {
+    setCatalogPage(0)
+  }, [catalogFilter.exchange, catalogFilter.interval, catalogFilter.search])
+
+  // Re-fetch catalog when filter or page changes. Debounce the search box
+  // (300 ms) so each keystroke doesn't trigger a request; other filters
+  // apply immediately.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      loadCatalog({ offset: catalogPage * catalogPageSize })
+    }, catalogFilter.search ? 300 : 0)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogFilter.exchange, catalogFilter.interval, catalogFilter.search, catalogPage, catalogPageSize])
 
   // Socket.IO event handlers
   useEffect(() => {
@@ -576,11 +603,36 @@ export default function Historify() {
     }
   }
 
-  const loadCatalog = async () => {
+  const loadCatalog = async (opts?: { exchange?: string; interval?: string; search?: string; offset?: number }) => {
     try {
-      const response = await fetch('/historify/api/catalog', { credentials: 'include' })
+      setCatalogLoading(true)
+      const exchange = opts?.exchange ?? catalogFilter.exchange
+      const interval = opts?.interval ?? catalogFilter.interval
+      const search = opts?.search ?? catalogFilter.search
+      const offset = opts?.offset ?? catalogPage * catalogPageSize
+      const params = new URLSearchParams()
+      if (exchange && exchange !== '__all__') params.set('exchange', exchange)
+      if (interval && interval !== '__all__') params.set('interval', interval)
+      if (search) params.set('search', search)
+      params.set('limit', String(catalogPageSize))
+      params.set('offset', String(offset))
+      const response = await fetch(`/historify/api/catalog?${params}`, { credentials: 'include' })
       const data = await response.json()
-      if (data.status === 'success') setCatalog(data.data || [])
+      if (data.status === 'success') {
+        setCatalog(data.data || [])
+        setCatalogTotal(data.total || 0)
+      }
+    } catch (error) {
+    } finally {
+      setCatalogLoading(false)
+    }
+  }
+
+  const loadCatalogExchanges = async () => {
+    try {
+      const response = await fetch('/historify/api/catalog/exchanges', { credentials: 'include' })
+      const data = await response.json()
+      if (data.status === 'success') setCatalogExchanges(data.data || [])
     } catch (error) {
     }
   }
@@ -1847,6 +1899,40 @@ export default function Historify() {
                       </TableBody>
                     </Table>
                   </ScrollArea>
+                </Card>
+
+                {/* Pagination footer — server-side paging avoids loading
+                    all 250k+ F&O catalog entries into the browser at once. */}
+                <Card>
+                  <CardContent className="p-3">
+                    <div className="flex items-center justify-between text-sm">
+                      <div className="text-muted-foreground">
+                        {catalogLoading ? 'Loading…' : (
+                          catalogTotal === 0
+                            ? 'No symbols match the current filter.'
+                            : `Showing ${catalogPage * catalogPageSize + 1}-${Math.min((catalogPage + 1) * catalogPageSize, catalogTotal)} of ${catalogTotal.toLocaleString()}`
+                        )}
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={catalogPage === 0 || catalogLoading}
+                          onClick={() => setCatalogPage((p) => Math.max(0, p - 1))}
+                        >
+                          Prev
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={(catalogPage + 1) * catalogPageSize >= catalogTotal || catalogLoading}
+                          onClick={() => setCatalogPage((p) => p + 1)}
+                        >
+                          Next
+                        </Button>
+                      </div>
+                    </div>
+                  </CardContent>
                 </Card>
               </div>
             </TabsContent>
